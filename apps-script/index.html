@@ -14,6 +14,15 @@ h1{font:400 clamp(28px,7vw,36px)/1.15 Georgia,serif;color:var(--accent);margin:8
 #files{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.pick:focus-within,button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #735b41;outline-offset:3px}
 progress{width:100%;height:14px;accent-color:#8d775f}#queue{text-align:left;list-style:none;padding:0;max-height:280px;overflow:auto}
 #queue li{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font-size:13px}#queue small{display:block;color:#706459}.ok{color:#27643c}.error{color:#a12626}#summary{min-height:24px;font-size:14px}.note{font-size:12px;color:#706459}[hidden]{display:none!important}
+
+#album{margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
+#album h2{font:400 24px Georgia,serif;text-transform:none;letter-spacing:0;color:var(--accent)}
+#albumGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.mediaCard{display:block;position:relative;overflow:hidden;aspect-ratio:1;background:#f3ede5;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--ink)}
+.mediaCard img{width:100%;height:100%;object-fit:cover;display:block}
+.mediaPlaceholder{display:grid;height:100%;place-items:center;font-size:13px;padding:8px}
+.mediaBadge{position:absolute;bottom:6px;right:6px;padding:3px 8px;background:#352b24c9;color:white;font-size:11px;border-radius:4px}
+#albumStatus{font-size:13px}
 </style>
 </head>
 <body>
@@ -33,8 +42,17 @@ progress{width:100%;height:14px;accent-color:#8d775f}#queue{text-align:left;list
 <button id="retry" class="secondary" hidden>Başarısız dosyaları tekrar dene</button>
 <button id="clear" class="secondary" hidden>Listeyi temizle</button>
 <p id="summary" role="status" aria-live="polite">Albüm hazırlanıyor...</p>
-<p class="note">Yükleme bitene kadar bu sayfayı açık tutun. Mobil internet yerine mümkünse Wi-Fi kullanın. Fotoğraf ve videolar etkinlik sahibine iletilir.</p>
-<a class="gallery" id="gallery" target="_blank" rel="noopener noreferrer" hidden>Albümü görüntüle</a>
+<p class="note">Yükleme bitene kadar bu sayfayı açık tutun. Mobil internet yerine mümkünse Wi-Fi kullanın. Fotoğraf ve videolar etkinlik sahibine iletilir. Albüm paylaşıma açıksa diğer misafirler de yüklediklerinizi görebilir.</p>
+<button id="galleryToggle" class="secondary" hidden>📷 Nişan albümümüzü gör</button>
+<section id="album" hidden aria-label="Nişan albümü">
+<h2>Nişan albümümüz</h2>
+<p class="note">Herkesin paylaştığı güzel anılar. Fotoğrafa veya videoya dokunarak açabilirsiniz.</p>
+<button id="galleryRefresh" class="secondary">Albümü yenile</button>
+<div id="albumGrid"></div>
+<p id="albumStatus" role="status" aria-live="polite"></p>
+<button id="galleryMore" class="secondary" hidden>Daha fazla göster</button>
+<a class="gallery" id="gallery" target="_blank" rel="noopener noreferrer" hidden>Albümü Drive'da aç</a>
+</section>
 </main>
 <script>
 'use strict';
@@ -43,6 +61,48 @@ const files=$('files'), send=$('send'), retry=$('retry'), clear=$('clear'), summ
 const supported=new Set('jpg jpeg png webp heic heif gif avif dng tif tiff mp4 mov m4v webm 3gp 3g2 avi mkv mpg mpeg'.split(' '));
 let jobs=[],busy=false,ready=false,chunkSize=4*1024*1024,maxSize=1024*1024*1024;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let galleryEnabled=false,galleryBusy=false,galleryDirty=true,galleryNext=null;
+const gallerySeen=new Set();
+async function loadGallery(reset){
+  if(!galleryEnabled||galleryBusy||busy)return;
+  galleryBusy=true;
+  $('galleryRefresh').disabled=true;$('galleryMore').disabled=true;
+  if(reset){galleryNext=null;gallerySeen.clear();$('albumGrid').replaceChildren();}
+  $('albumStatus').textContent='Anılar yükleniyor...';
+  try{
+    const page=await rpc('getGalleryPage',reset?null:galleryNext);
+    if(!page||!Array.isArray(page.items))throw new Error('Albüm yanıtı alınamadı.');
+    for(const item of page.items){
+      if(gallerySeen.has(item.id))continue;
+      gallerySeen.add(item.id);
+      const card=document.createElement('a');card.className='mediaCard';card.href=item.url;card.target='_blank';card.rel='noopener noreferrer';card.setAttribute('aria-label',item.name);
+      const fallback=document.createElement('span');fallback.className='mediaPlaceholder';fallback.textContent=item.video?'▶ Video':'📷 Fotoğraf';
+      card.append(fallback);
+      if(item.thumbnail){
+        const img=document.createElement('img');img.alt=item.name;img.loading='lazy';
+        img.addEventListener('load',()=>fallback.remove(),{once:true});
+        img.addEventListener('error',()=>img.remove(),{once:true});
+        img.src=item.thumbnail;card.prepend(img);
+      }
+      if(item.video){const tag=document.createElement('span');tag.className='mediaBadge';tag.textContent='▶ Video';card.append(tag);}
+      $('albumGrid').append(card);
+    }
+    galleryNext=page.next||null;
+    $('galleryMore').hidden=!galleryNext;
+    $('gallery').href=page.folderUrl;$('gallery').hidden=false;
+    $('albumStatus').textContent=gallerySeen.size?(galleryNext?'Daha fazla anı için aşağıdaki düğmeye dokunun.':'Tüm anılar gösteriliyor.'):(galleryNext?'Bu sayfada anı yok.':'Henüz fotoğraf veya video yok.');
+    galleryDirty=false;
+  }catch(e){$('albumStatus').textContent='Albüm yüklenemedi. Yenile düğmesine dokunarak tekrar deneyin.';}
+  finally{galleryBusy=false;$('galleryRefresh').disabled=busy;$('galleryMore').disabled=busy;}
+}
+$('galleryToggle').addEventListener('click',()=>{
+  if(busy)return;
+  const opening=$('album').hidden;$('album').hidden=!opening;
+  $('galleryToggle').textContent=opening?'Albümü kapat':'📷 Nişan albümümüzü gör';
+  if(opening&&galleryDirty)loadGallery(true);
+});
+$('galleryRefresh').addEventListener('click',()=>loadGallery(true));
+$('galleryMore').addEventListener('click',()=>{if(galleryNext)loadGallery(false);});
 function rpc(method,...args){
   return new Promise((resolve,reject)=>{
     if(typeof google==='undefined'||!google.script||!google.script.run){reject(new Error('Bu sayfayı Google Apps Script web uygulaması adresinden açın.'));return;}
@@ -66,6 +126,7 @@ function render(){
   retry.hidden=busy||!jobs.some(j=>j.state==='failed');retry.disabled=!ready;
   clear.hidden=busy||!jobs.length;files.disabled=busy||!ready;
   $('pick').setAttribute('aria-disabled',String(files.disabled));
+  $('galleryToggle').disabled=busy;$('galleryRefresh').disabled=busy||galleryBusy;$('galleryMore').disabled=busy||galleryBusy;
 }
 files.addEventListener('change',()=>{
   if(busy)return;
@@ -104,7 +165,7 @@ function apply(j,r){
   if(r.expired){j.token=null;j.offset=0;return 'expired';}
   if(r.done){
     if(r.offset!==j.file.size||!r.id)throw new Error('Dosya tamamlanması doğrulanamadı.');
-    j.offset=r.offset;j.state='done';j.label='Drive kaydı doğrulandı';render();return 'done';
+    j.offset=r.offset;j.state='done';j.label='✓ Yükleme başarılı!';render();return 'done';
   }
   if(r.offset===j.file.size)throw new Error('Drive son onayı eksik.');
   j.offset=r.offset;j.label=Math.floor(100*j.offset/j.file.size)+'% aktarıldı';render();return 'continue';
@@ -151,9 +212,10 @@ async function run(states){
       try{await upload(j);}catch(e){j.state='failed';j.label='Yüklenemedi: '+e.message;render();}
     }
     const done=jobs.filter(j=>j.state==='done').length,failed=jobs.filter(j=>j.state==='failed').length,invalid=jobs.filter(j=>j.state==='invalid').length;
-    if(failed||invalid)message(done+' dosya doğrulandı; '+failed+' başarısız, '+invalid+' geçersiz. Başarısızları tekrar deneyebilirsiniz.',true);
-    else message(done+' dosya Drive üzerinde doğrulandı. Çok teşekkür ederiz!');
-  }finally{busy=false;render();}
+    if(failed||invalid)message(done+' dosya başarıyla yüklendi; '+failed+' başarısız, '+invalid+' geçersiz. Başarısızları tekrar deneyebilirsiniz.',true);
+    else message('✓ '+done+' dosya başarıyla yüklendi! Anılarımıza ortak olduğunuz için teşekkür ederiz.');
+    if(galleryEnabled&&!$('album').hidden) galleryDirty=true;
+  }finally{busy=false;render();if(galleryDirty&&!$('album').hidden)loadGallery(true);}
 }
 send.addEventListener('click',()=>run(['pending']));retry.addEventListener('click',()=>run(['failed']));
 window.addEventListener('beforeunload',e=>{if(busy||jobs.some(j=>j.state==='failed')){e.preventDefault();e.returnValue='';}});
@@ -162,7 +224,7 @@ window.addEventListener('beforeunload',e=>{if(busy||jobs.some(j=>j.state==='fail
     const settings=await rpc('getSettings');
     if(!settings.ready)throw new Error('Albüm henüz kurulmadı.');
     chunkSize=settings.chunk;maxSize=settings.max;ready=true;
-    if(settings.gallery){$('gallery').href=settings.gallery;$('gallery').hidden=false;}
+    galleryEnabled=!!settings.galleryEnabled;$('galleryToggle').hidden=!galleryEnabled;
     message('Fotoğraf ve videolarınızı seçebilirsiniz.');
   }catch(e){message(e.message,true);}
   render();

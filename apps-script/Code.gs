@@ -35,9 +35,9 @@ function setup_() {
 
 function getSettings() {
   const p = PropertiesService.getScriptProperties();
-  const gallery = p.getProperty('GALLERY_URL') || '';
+  const gallery = p.getProperty('GALLERY_ENABLED') === 'true';
   return {max:MAX,chunk:CHUNK,ready:!!(p.getProperty('FOLDER_ID') && p.getProperty('SIGNING_SECRET')),
-    gallery:/^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]+(?:\?[^ ]*)?$/.test(gallery)?gallery:''};
+    galleryEnabled:gallery};
 }
 
 function startUpload(meta) {
@@ -151,4 +151,38 @@ function read_(token) {
   if (!validUrl_(s.url) || s.folder!==p.getProperty('FOLDER_ID') || !Number.isSafeInteger(s.size) ||
       s.size<1 || s.size>MAX || Date.now()>s.expires) throw new Error('Yükleme oturumu geçersiz veya süresi doldu.');
   return s;
+}
+
+
+// Gallery is opt-in; never read any folder other than this event's folder.
+function getGalleryPage(pageToken) {
+  const p=PropertiesService.getScriptProperties();
+  if(p.getProperty('GALLERY_ENABLED')!=='true') throw new Error('Albüm henüz paylaşıma açılmadı.');
+  const folder=p.getProperty('FOLDER_ID');
+  if(!folder||!/^[A-Za-z0-9_-]+$/.test(folder)) throw new Error('Albüm klasörü bulunamadı.');
+  if(pageToken!=null&&(typeof pageToken!=='string'||pageToken.length>4096)) throw new Error('Geçersiz sayfa.');
+  const q="'"+folder+"' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/')";
+  const query='?q='+encodeURIComponent(q)+'&pageSize=12&orderBy='+encodeURIComponent('createdTime desc')+
+    '&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,thumbnailLink,webViewLink)')+
+    (pageToken?'&pageToken='+encodeURIComponent(pageToken):'');
+  const page=json_(request_(API+'/files'+query,'get'));
+  const items=(page.files||[]).filter(f=>/^[A-Za-z0-9_-]+$/.test(f.id)&&/^(image|video)\//.test(f.mimeType||'')).map(f=>({
+    id:f.id,name:f.name,video:f.mimeType.startsWith('video/'),
+    url:'https://drive.google.com/file/d/'+f.id+'/view',
+    thumbnail:galleryThumbnail_(f.thumbnailLink)
+  }));
+  return {items:items,next:page.nextPageToken||null,folderUrl:'https://drive.google.com/drive/folders/'+folder};
+}
+function galleryThumbnail_(url){
+  // Only Google-owned thumbnail hosts. Do not forward credentials on redirects.
+  if(typeof url!=='string'||!/^https:\/\/(?:[a-z0-9-]+\.)?(?:googleusercontent\.com|googleapis\.com)\/[^ ]+$/i.test(url)) return '';
+  try {
+    const r=request_(url,'get');
+    if(r.getResponseCode()!==200) return '';
+    const mime=header_(r,'content-type').split(';')[0].trim().toLowerCase();
+    if(!/^image\/(?:jpeg|png|webp|gif)$/.test(mime)) return '';
+    const bytes=r.getContent();
+    if(bytes.length>512*1024) return '';
+    return 'data:'+mime+';base64,'+Utilities.base64Encode(bytes);
+  }catch(_){return '';}
 }
