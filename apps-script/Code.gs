@@ -13,10 +13,15 @@ const TYPES = {
   mpg:'video/mpeg', mpeg:'video/mpeg'
 };
 
-function doGet() {
-  return HtmlService.createHtmlOutputFromFile('index')
-    .setTitle('Süleyman & Beyza | Nişan Hatırası')
+function doGet(e) {
+  const output = HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('Beyza & Süleyman | Nişan Hatırası')
     .addMetaTag('viewport','width=device-width, initial-scale=1');
+  // Only the explicitly requested embedded version relaxes framing protection.
+  if (e && e.parameter && e.parameter.embed === '1') {
+    output.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  }
+  return output;
 }
 
 // Run once manually in the Apps Script editor, not callable from the browser.
