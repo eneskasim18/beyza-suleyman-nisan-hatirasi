@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Süleyman &amp; Beyza | Nişan Hatırası</title>
+<style>
+:root{color-scheme:light;--ink:#5d544d;--accent:#8d775f;--line:#eee5da;--paper:#fcf9f5}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif;padding:24px 14px;min-height:100vh;display:grid;place-items:center}
+main{background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 30px #5d544d0b;width:min(100%,440px);padding:28px 22px;text-align:center}
+h1{font:400 clamp(28px,7vw,36px)/1.15 Georgia,serif;color:var(--accent);margin:8px 0}h2{font-size:12px;font-weight:500;letter-spacing:2px;text-transform:uppercase;margin:8px 0 16px}p{margin:12px 0}.ornament{color:var(--accent);font-size:25px}.divider{width:42px;height:1px;background:#d4c3ad;margin:18px auto}
+.pick,button,.gallery{display:block;width:100%;padding:14px 12px;border-radius:5px;font:600 14px system-ui,sans-serif;cursor:pointer;margin-top:12px;text-decoration:none}
+.pick{background:#fffdfb;border:1px dashed #ac967c;color:var(--ink)}button{border:1px solid var(--accent);background:var(--accent);color:white}button:disabled,.pick[aria-disabled=true]{opacity:.5;cursor:not-allowed}button.secondary,.gallery{color:var(--ink);background:white;border:1px solid #d4c3ad}
+#files{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}.pick:focus-within,button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #735b41;outline-offset:3px}
+progress{width:100%;height:14px;accent-color:#8d775f}#queue{text-align:left;list-style:none;padding:0;max-height:280px;overflow:auto}
+#queue li{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font-size:13px}#queue small{display:block;color:#706459}.ok{color:#27643c}.error{color:#a12626}#summary{min-height:24px;font-size:14px}.note{font-size:12px;color:#706459}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div class="ornament" aria-hidden="true">♡</div>
+<h1>Süleyman &amp; Beyza</h1>
+<h2>Mutluluğumuzu paylaşın</h2>
+<div class="divider"></div>
+<p>Nişanımızda çektiğiniz fotoğraf ve videoları bizimle paylaşarak bu güzel günü ölümsüzleştirmemize yardımcı olun.</p>
+<label class="pick" id="pick">Fotoğraf veya video seç
+<input id="files" type="file" accept="image/*,video/*,.heic,.heif,.mov,.m4v,.mkv,.dng" multiple>
+</label>
+<p class="note">Birden fazla dosya seçebilirsiniz. Orijinal kalite korunur. Dosya başına en fazla 1 GB (1 GiB).</p>
+<ul id="queue" aria-label="Seçilen dosyalar"></ul>
+<div id="progressWrap" hidden><progress id="progress" max="100" value="0" aria-label="Doğrulanmış yükleme ilerlemesi"></progress><div id="percent">0%</div></div>
+<button id="send" disabled>YÜKLE</button>
+<button id="retry" class="secondary" hidden>Başarısız dosyaları tekrar dene</button>
+<button id="clear" class="secondary" hidden>Listeyi temizle</button>
+<p id="summary" role="status" aria-live="polite">Albüm hazırlanıyor...</p>
+<p class="note">Yükleme bitene kadar bu sayfayı açık tutun. Mobil internet yerine mümkünse Wi-Fi kullanın. Fotoğraf ve videolar etkinlik sahibine iletilir.</p>
+<a class="gallery" id="gallery" target="_blank" rel="noopener noreferrer" hidden>Albümü görüntüle</a>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const files=$('files'), send=$('send'), retry=$('retry'), clear=$('clear'), summary=$('summary');
+const supported=new Set('jpg jpeg png webp heic heif gif avif dng tif tiff mp4 mov m4v webm 3gp 3g2 avi mkv mpg mpeg'.split(' '));
+let jobs=[],busy=false,ready=false,chunkSize=4*1024*1024,maxSize=1024*1024*1024;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+function rpc(method,...args){
+  return new Promise((resolve,reject)=>{
+    if(typeof google==='undefined'||!google.script||!google.script.run){reject(new Error('Bu sayfayı Google Apps Script web uygulaması adresinden açın.'));return;}
+    google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e&&e.message?e.message:'Bağlantı hatası')))[method](...args);
+  });
+}
+function message(text,error=false){summary.textContent=text;summary.className=error?'error':'';}
+function render(){
+  $('queue').replaceChildren();
+  let total=0,received=0;
+  for(const j of jobs){
+    const li=document.createElement('li'), title=document.createElement('strong'), detail=document.createElement('small');
+    title.textContent=j.file.name;detail.textContent=j.label;detail.className=j.state==='done'?'ok':j.state==='failed'||j.state==='invalid'?'error':'';
+    li.append(title,detail);$('queue').append(li);
+    if(j.state!=='invalid'){total+=j.file.size;received+=j.offset;}
+  }
+  const done=jobs.filter(j=>j.state==='done').length, valid=jobs.filter(j=>j.state!=='invalid').length;
+  const percentage=total?Math.min(done===valid?100:99,Math.floor(100*received/total)):0;
+  $('progress').value=percentage;$('percent').textContent=percentage+'%';$('progressWrap').hidden=!jobs.length;
+  send.disabled=!ready||busy||!jobs.some(j=>j.state==='pending');
+  retry.hidden=busy||!jobs.some(j=>j.state==='failed');retry.disabled=!ready;
+  clear.hidden=busy||!jobs.length;files.disabled=busy||!ready;
+  $('pick').setAttribute('aria-disabled',String(files.disabled));
+}
+files.addEventListener('change',()=>{
+  if(busy)return;
+  for(const file of files.files){
+    if(jobs.some(j=>j.file.name===file.name&&j.file.size===file.size&&j.file.lastModified===file.lastModified))continue;
+    const ext=file.name.split('.').pop().toLowerCase();
+    const invalid=!file.size?'Boş dosya':file.size>maxSize?'Dosya 1 GiB sınırını aşıyor':!supported.has(ext)?'Desteklenmeyen dosya türü':'';
+    jobs.push({file,offset:0,token:null,state:invalid?'invalid':'pending',label:invalid||'Yüklemeye hazır'});
+  }
+  files.value='';message('Dosyalar seçildi. Yükle düğmesine dokunun.');render();
+});
+clear.addEventListener('click',()=>{
+  if(busy)return;
+  if(jobs.some(j=>j.state==='failed'||j.state==='pending')&&!confirm('Yüklenmemiş dosyalar listeden çıkarılsın mı?'))return;
+  jobs=[];files.value='';message('Yeni dosya seçebilirsiniz.');render();
+});
+function toBase64(blob){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+    reader.onerror=()=>reject(new Error('Dosya okunamadı.'));
+    reader.onabort=()=>reject(new Error('Dosya okuma durduruldu.'));
+    reader.readAsDataURL(blob);
+  });
+}
+async function statusWithRetry(j){
+  let err;
+  for(let attempt=0;attempt<5;attempt++){
+    try{return await rpc('uploadStatus',j.token);}
+    catch(e){err=e;if(attempt<4)await wait(1000*Math.pow(2,attempt));}
+  }
+  throw err;
+}
+function apply(j,r){
+  if(!r||!Number.isSafeInteger(r.offset)||r.offset<0||r.offset>j.file.size)throw new Error('Sunucu yanıtı doğrulanamadı.');
+  if(r.expired){j.token=null;j.offset=0;return 'expired';}
+  if(r.done){
+    if(r.offset!==j.file.size||!r.id)throw new Error('Dosya tamamlanması doğrulanamadı.');
+    j.offset=r.offset;j.state='done';j.label='Drive kaydı doğrulandı';render();return 'done';
+  }
+  if(r.offset===j.file.size)throw new Error('Drive son onayı eksik.');
+  j.offset=r.offset;j.label=Math.floor(100*j.offset/j.file.size)+'% aktarıldı';render();return 'continue';
+}
+async function upload(j){
+  let failures=0,restarts=0;
+  if(j.token){
+    const state=apply(j,await statusWithRetry(j));
+    if(state==='done')return;
+  }
+  while(j.state!=='done'){
+    if(!j.token){
+      const start=await rpc('startUpload',{name:j.file.name,size:j.file.size});
+      if(!start||!start.token)throw new Error('Yükleme oturumu açılamadı.');
+      j.token=start.token;j.offset=0;
+    }
+    const before=j.offset;
+    try{
+      const data=await toBase64(j.file.slice(before,Math.min(j.file.size,before+chunkSize)));
+      const r=await rpc('uploadChunk',j.token,before,data);
+      const state=apply(j,r);
+      if(state==='done')return;
+      if(state==='expired'){if(++restarts>1)throw new Error('Yükleme oturumu tekrar sona erdi.');continue;}
+      if(j.offset<=before)throw new Error('Aktarım ilerlemedi.');
+      failures=0;
+    }catch(e){
+      if(!j.token)throw e;
+      if(++failures>5)throw e;
+      j.label='Bağlantı kontrol ediliyor ('+failures+'/5)...';render();
+      await wait(1000*Math.pow(2,failures-1));
+      const state=apply(j,await statusWithRetry(j));
+      if(state==='done')return;
+      if(state==='expired'&&++restarts>1)throw new Error('Yükleme oturumu tekrar sona erdi.');
+      if(j.offset>before)failures=0;
+    }
+  }
+}
+async function run(states){
+  if(busy||!ready)return;
+  busy=true;render();
+  try{
+    for(const j of jobs.filter(j=>states.includes(j.state))){
+      j.state='uploading';j.label='Yükleniyor...';render();message('Dosyalar aktarılıyor; sayfayı kapatmayın.');
+      try{await upload(j);}catch(e){j.state='failed';j.label='Yüklenemedi: '+e.message;render();}
+    }
+    const done=jobs.filter(j=>j.state==='done').length,failed=jobs.filter(j=>j.state==='failed').length,invalid=jobs.filter(j=>j.state==='invalid').length;
+    if(failed||invalid)message(done+' dosya doğrulandı; '+failed+' başarısız, '+invalid+' geçersiz. Başarısızları tekrar deneyebilirsiniz.',true);
+    else message(done+' dosya Drive üzerinde doğrulandı. Çok teşekkür ederiz!');
+  }finally{busy=false;render();}
+}
+send.addEventListener('click',()=>run(['pending']));retry.addEventListener('click',()=>run(['failed']));
+window.addEventListener('beforeunload',e=>{if(busy||jobs.some(j=>j.state==='failed')){e.preventDefault();e.returnValue='';}});
+(async()=>{
+  try{
+    const settings=await rpc('getSettings');
+    if(!settings.ready)throw new Error('Albüm henüz kurulmadı.');
+    chunkSize=settings.chunk;maxSize=settings.max;ready=true;
+    if(settings.gallery){$('gallery').href=settings.gallery;$('gallery').hidden=false;}
+    message('Fotoğraf ve videolarınızı seçebilirsiniz.');
+  }catch(e){message(e.message,true);}
+  render();
+})();
+</script>
+</body>
+</html>
